@@ -1,0 +1,196 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  HOG_VERSION: 1.0.0
+
+jobs:
+  # A job without `permissions: id-token: write` fails, except on a pull request from a fork, where
+  # the action passes without an upload.
+  without-oidc:
+    name: Without an OIDC token (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Upload source maps
+        id: upload
+        continue-on-error: true
+        uses: ./
+        with:
+          directory: dist
+          hog-version: ${{ env.HOG_VERSION }}
+          project-id: '1'
+
+      - name: Check the outcome and that no hog was installed
+        env:
+          OUTCOME: ${{ steps.upload.outcome }}
+          EXPECTED: ${{ github.event.pull_request.head.repo.fork && 'success' || 'failure' }}
+          HOG_PATH: ${{ steps.upload.outputs.hog-path }}
+        run: |
+          if [ "$OUTCOME" != "$EXPECTED" ]; then
+            echo "::error::Expected the step to end in $EXPECTED without an OIDC token, got $OUTCOME"
+            exit 1
+          fi
+          if [ -n "$HOG_PATH" ]; then
+            echo "::error::Expected no hog without an OIDC token, got '$HOG_PATH'"
+            exit 1
+          fi
+
+  # Installs hog on each runner type. A token request URL that refuses connections lets the action get
+  # past the OIDC check, then hog fails at the exchange, after the download and checksum ran.
+  install:
+    # PostHog/setup-hog tests every runner type. These two check that this action passes the pin
+    # through, and that upload.sh runs on a glibc runner and in a musl container.
+    name: Install hog (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-x64-musl, os: ubuntu-24.04, container: 'alpine:3.21' }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 5
+    steps:
+      - name: Install bash, curl and the C++ runtime hog needs
+        if: matrix.container != ''
+        run: apk add --no-cache bash curl libstdc++ libgcc
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Write a bundle and its source map
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'console.log(1);\n//# sourceMappingURL=app.js.map\n' >dist/app.js
+          printf '{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}' >dist/app.js.map
+
+      - name: Upload source maps
+        id: upload
+        continue-on-error: true
+        uses: ./
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: https://127.0.0.1:9/token
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: not-a-token
+        with:
+          directory: dist
+          hog-version: v${{ env.HOG_VERSION }}
+          # The two archives of hog 1.0.0 the matrix installs, so the pin check passes on each of them.
+          hog-sha256: |
+            e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232
+            093006cedb31049fdd40a0cb10d58ef4fa7c3f277e4d7d88c6fddd197564b63a
+          project-id: '1'
+
+      # PostHog/setup-hog puts hog on PATH, even though the upload step then fails at the token exchange.
+      - name: Check that hog runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(hog --version)" = "$HOG_VERSION" ] || { echo "::error::hog doesn't run or isn't $HOG_VERSION"; exit 1; }
+
+      # A dry run of upload.sh needs no login, and fails with worker_missing when hog-worker isn't next to hog.
+      - name: Check that upload.sh plans the source map
+        shell: bash
+        env:
+          HOG_DRY_RUN: '1'
+          INPUT_DIRECTORY: dist
+        run: |
+          set -euo pipefail
+          output=$(HOG="$(command -v hog)" bash upload.sh)
+          echo "$output"
+          grep -q 'app.js' <<<"$output" || { echo "::error::upload.sh planned no symbol set for dist/app.js"; exit 1; }
+
+  # Pull requests from forks get no OIDC token, and PostHog trusts only this repository, so the job
+  # that uploads real source maps runs only when the test project is set.
+  credentials:
+    name: Check test project
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - name: Check for the test project
+        id: check
+        env:
+          PROJECT_ID: ${{ vars.POSTHOG_PROJECT_ID }}
+          FORK: ${{ github.event.pull_request.head.repo.fork || false }}
+        run: |
+          if [ -n "$PROJECT_ID" ] && [ "$FORK" != true ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Real upload test skipped::Set the POSTHOG_PROJECT_ID variable, and run hog ci setup for this repository in that project, to upload real source maps in the test workflow."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  upload:
+    name: Upload source maps (${{ matrix.os }})
+    needs: credentials
+    if: needs.credentials.outputs.available == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      id-token: write # lets hog get an OIDC token for PostHog
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # The run ID in the bundle gives each run its own chunk ID, so every run uploads a new symbol set.
+      - name: Write a bundle and its source map
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'console.log("%s");\n//# sourceMappingURL=app.js.map\n' "$GITHUB_RUN_ID-$RUNNER_OS" >dist/app.js
+          printf '{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}' >dist/app.js.map
+
+      # One release name per OS, because two jobs that create the same release at once can collide.
+      - name: Upload source maps
+        id: upload
+        uses: ./
+        with:
+          directory: dist
+          hog-version: ${{ env.HOG_VERSION }}
+          project-id: ${{ vars.POSTHOG_PROJECT_ID }}
+          host: ${{ vars.POSTHOG_HOST }}
+          release-name: upload-source-maps-test-${{ runner.os }}
+          delete-after-upload: true
+
+      - name: Check the injection and the outputs
+        shell: bash
+        env:
+          HOG_PATH: ${{ steps.upload.outputs.hog-path }}
+          HOG_WORKER_PATH: ${{ steps.upload.outputs.hog-worker-path }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          grep -q 'chunkId=' dist/app.js || fail "dist/app.js has no chunk ID"
+          [ ! -e dist/app.js.map ] || fail "delete-after-upload left dist/app.js.map"
+          "$HOG_PATH" --version >/dev/null || fail "hog-path '$HOG_PATH' does not run"
+          [ -x "$HOG_WORKER_PATH" ] || fail "hog-worker-path '$HOG_WORKER_PATH' is not an executable file"
