@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  HOG_VERSION: 1.0.0
+  HOG_VERSION: 1.3.3
 
 jobs:
   # A job without `permissions: id-token: write` fails, except on a pull request from a fork, where
@@ -97,10 +97,10 @@ jobs:
         with:
           directory: dist
           hog-version: v${{ env.HOG_VERSION }}
-          # The two archives of hog 1.0.0 the matrix installs, so the pin check passes on each of them.
+          # The two archives of hog 1.3.3 the matrix installs, so the pin check passes on each of them.
           hog-sha256: |
-            e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232
-            093006cedb31049fdd40a0cb10d58ef4fa7c3f277e4d7d88c6fddd197564b63a
+            1fcc4c808c1d7f6b5cb187d942c20a30d44edaef9998fd053cef4f9d8119aa74
+            feda878097dcbec34c0a4288b60b32472bfe07512016dbe8e48224a6712ddda0
           project-id: '1'
 
       # PostHog/setup-hog puts hog on PATH, even though the upload step then fails at the token exchange.

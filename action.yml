@@ -66,7 +66,7 @@ runs:
     - name: Set up hog
       id: hog
       if: steps.oidc.outputs.available == 'true'
-      uses: PostHog/setup-hog@2ba71d7be6836a4140f4a16a3e98860c709f1986 # v1.0.0
+      uses: PostHog/setup-hog@e31a1c5c2685a85f04962b72063ac704c4f65948 # v1.0.1
       with:
         version: ${{ inputs.hog-version }}
         sha256: ${{ inputs.hog-sha256 }}
