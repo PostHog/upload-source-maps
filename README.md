@@ -69,7 +69,7 @@ jobs:
         uses: PostHog/upload-source-maps@v3
         with:
           directory: dist
-          hog-version: 1.0.0
+          hog-version: 1.3.3
 
           # Without a posthog.json that names them
           # project-id: ${{ vars.POSTHOG_PROJECT_ID }}
